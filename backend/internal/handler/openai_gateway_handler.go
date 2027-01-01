@@ -1030,9 +1030,24 @@ func (h *OpenAIGatewayHandler) handleAnthropicFailoverExhausted(c *gin.Context, 
 }
 
 // ensureAnthropicErrorResponse writes a fallback Anthropic error if no response was written.
+// If SSE headers are already committed, it appends a terminal error frame so the
+// client receives a legal stream end instead of a truncated stream.
 func (h *OpenAIGatewayHandler) ensureAnthropicErrorResponse(c *gin.Context, streamStarted bool) bool {
-	if c == nil || c.Writer == nil || c.Writer.Written() {
+	if c == nil || c.Writer == nil {
 		return false
+	}
+	if c.Writer.Written() {
+		// cyber_policy already wrote its own terminal error before returning.
+		if service.GetOpsCyberPolicy(c) != nil {
+			return false
+		}
+		// Committed non-SSE bodies (JSON errors) are already complete responses.
+		contentType := strings.ToLower(strings.TrimSpace(c.Writer.Header().Get("Content-Type")))
+		if !strings.Contains(contentType, "text/event-stream") {
+			return false
+		}
+		h.anthropicStreamingAwareError(c, http.StatusBadGateway, "api_error", "Upstream request failed", true)
+		return true
 	}
 	h.anthropicStreamingAwareError(c, http.StatusBadGateway, "api_error", "Upstream request failed", streamStarted)
 	return true
